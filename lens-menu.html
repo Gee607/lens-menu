@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>全中壢隱形眼鏡最優惠 - 雲端同步系統</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- 設定 Import Map：引入 React 和 Firebase -->
+    <script type="importmap">
+    {
+        "imports": {
+            "react": "https://esm.sh/react@18.2.0",
+            "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+            "lucide-react": "https://esm.sh/lucide-react@0.263.1",
+            "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+            "firebase/firestore": "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js"
+        }
+    }
+    </script>
+    
+    <style>
+        @media print {
+            @page { size: A4; margin: 0.8cm; }
+            body { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; background-color: white !important; }
+            .print\:bg-white { background-color: white !important; }
+            .print\:inline-block { display: inline-block !important; }
+            .print\:break-inside-avoid { break-inside: avoid; }
+            ::-webkit-scrollbar { display: none; }
+        }
+    </style>
+</head>
+<body class="bg-gray-100">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useRef } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { Plus, Trash2, Printer, Settings, Save, Eye, ChevronDown, ChevronUp, Edit3, Tag, X, Cloud, Loader2, Lock, LogIn, Image as ImageIcon, Upload } from 'lucide-react';
+        
+        // --- Firebase 設定區 ---
+        import { initializeApp } from "firebase/app";
+        import { getFirestore, collection, addDoc, onSnapshot, deleteDoc, doc, updateDoc, setDoc, query, orderBy } from "firebase/firestore";
+
+        // 【請替換這裡】將您在 Firebase 後台複製的 config貼在這裡
+       const firebaseConfig = {
+  apiKey: "AIzaSyAl0NbnbOX_jccU4PQHtqAAAqwBN7rdLfg",
+  authDomain: "lens-price-list.firebaseapp.com",
+  projectId: "lens-price-list",
+  storageBucket: "lens-price-list.firebasestorage.app",
+  messagingSenderId: "824013614834",
+  appId: "1:824013614834:web:747a4cd8fcbd9374876a6b"
+};
+
+        // 初始化 Firebase
+        let db;
+        try {
+            const app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            console.log("Firebase initialized");
+        } catch (error) {
+            console.error("Firebase init error:", error);
+        }
+        // ---------------------
+
+        const PriceListApp = () => {
+            // 狀態管理
+            const [products, setProducts] = useState([]);
+            const [brands, setBrands] = useState([]);
+            const [titleConfig, setTitleConfig] = useState({
+                prefix: '全中壢',
+                main: '隱形眼鏡最優惠',
+                subtitle: '專業驗光配鏡 | 原廠正品保證 | 價格透明'
+            });
+            
+            const [isAdmin, setIsAdmin] = useState(false);
+            const [expandedBrands, setExpandedBrands] = useState({});
+            const [printingBrand, setPrintingBrand] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [errorMsg, setErrorMsg] = useState('');
+
+            // 登入相關狀態
+            const [showLoginModal, setShowLoginModal] = useState(false);
+            const [loginData, setLoginData] = useState({ username: '', password: '' });
+
+            // 輸入框狀態 (新增 image 欄位)
+            const [newProduct, setNewProduct] = useState({ brand: '', name: '', specs: '', price: '', image: '', color: 'blue' });
+            const [newBrandInput, setNewBrandInput] = useState({ name: '', color: 'blue' });
+            
+            // 圖片上傳的 ref
+            const fileInputRef = useRef(null);
+
+            // --- Firebase 監聽 (即時同步的核心) ---
+            useEffect(() => {
+                if (!db) {
+                    setErrorMsg("請先設定 Firebase API Key (在程式碼第 47 行)");
+                    setLoading(false);
+                    return;
+                }
+
+                // 1. 監聽商品資料
+                const unsubProducts = onSnapshot(query(collection(db, "products"), orderBy("id", "desc")), (snapshot) => {
+                    const loadedProducts = snapshot.docs.map(doc => ({ ...doc.data(), docId: doc.id }));
+                    setProducts(loadedProducts);
+                    setLoading(false);
+                }, (error) => {
+                    console.error("Error fetching products:", error);
+                    setErrorMsg("無法連線到資料庫，請檢查 Key 是否正確或網路連線");
+                });
+
+                // 2. 監聽品牌資料
+                const unsubBrands = onSnapshot(query(collection(db, "brands"), orderBy("timestamp", "asc")), (snapshot) => {
+                    const loadedBrands = snapshot.docs.map(doc => ({ ...doc.data(), docId: doc.id }));
+                    // 如果雲端沒資料，寫入預設值
+                    if (loadedBrands.length === 0) {
+                        initDefaultBrands();
+                    } else {
+                        setBrands(loadedBrands);
+                    }
+                });
+
+                // 3. 監聽標題設定
+                const unsubConfig = onSnapshot(doc(db, "settings", "titleConfig"), (doc) => {
+                    if (doc.exists()) {
+                        setTitleConfig(doc.data());
+                    } else {
+                        // 初始化標題
+                        setDoc(doc(db, "settings", "titleConfig"), titleConfig);
+                    }
+                });
+
+                return () => {
+                    unsubProducts();
+                    unsubBrands();
+                    unsubConfig();
+                };
+            }, []);
+
+            // 初始化預設品牌 (只在第一次使用時觸發)
+            const initDefaultBrands = async () => {
+                const defaults = [
+                    { name: '嬌生 (Acuvue)', color: 'blue', timestamp: 1 },
+                    { name: '博士倫 (B&L)', color: 'green', timestamp: 2 },
+                    { name: '愛爾康 (Alcon)', color: 'red', timestamp: 3 },
+                    { name: '酷柏 (Cooper)', color: 'teal', timestamp: 4 },
+                    { name: '其他品牌', color: 'gray', timestamp: 5 }
+                ];
+                for (const b of defaults) {
+                    await addDoc(collection(db, "brands"), b);
+                }
+            };
+
+            // 自動選擇第一個品牌
+            useEffect(() => {
+                if (brands.length > 0 && !newProduct.brand) {
+                    setNewProduct(prev => ({ ...prev, brand: brands[0].name }));
+                }
+            }, [brands, newProduct.brand]);
+
+            // 監聽 printingBrand
+            useEffect(() => {
+                if (printingBrand) {
+                    const timer = setTimeout(() => {
+                        window.print();
+                        setPrintingBrand(null);
+                    }, 500);
+                    return () => clearTimeout(timer);
+                }
+            }, [printingBrand]);
+
+            // --- 圖片處理邏輯 (壓縮與轉碼) ---
+            const handleImageChange = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+
+                // 檢查大小 (限制 5MB 以下避免瀏覽器崩潰，但我們會壓縮到更小)
+                if (file.size > 5 * 1024 * 1024) {
+                    alert("圖片太大了，請選擇小一點的圖片 (建議 5MB 以下)");
+                    return;
+                }
+
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const img = new Image();
+                    img.onload = () => {
+                        // 建立 Canvas 進行壓縮
+                        const canvas = document.createElement('canvas');
+                        let width = img.width;
+                        let height = img.height;
+                        const maxWidth = 500; // 限制最大寬度 500px
+                        const maxHeight = 500;
+
+                        if (width > height) {
+                            if (width > maxWidth) {
+                                height *= maxWidth / width;
+                                width = maxWidth;
+                            }
+                        } else {
+                            if (height > maxHeight) {
+                                width *= maxHeight / height;
+                                height = maxHeight;
+                            }
+                        }
+
+                        canvas.width = width;
+                        canvas.height = height;
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0, width, height);
+                        
+                        // 輸出為 JPEG, 品質 0.7
+                        const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+                        setNewProduct(prev => ({ ...prev, image: dataUrl }));
+                    };
+                    img.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            };
+
+            const handleRemoveImage = () => {
+                setNewProduct(prev => ({ ...prev, image: '' }));
+                if (fileInputRef.current) fileInputRef.current.value = '';
+            };
+
+            // --- 資料操作 (寫入雲端) ---
+
+            const handleAddProduct = async (e) => {
+                e.preventDefault();
+                if (!newProduct.name || !newProduct.price) return;
+
+                const currentBrandColor = brandColors[newProduct.brand] || 'gray';
+                const newItem = {
+                    id: Date.now(), // 用於排序
+                    ...newProduct,
+                    color: currentBrandColor,
+                    price: Number(newProduct.price)
+                };
+
+                try {
+                    await addDoc(collection(db, "products"), newItem);
+                    setNewProduct({ ...newProduct, name: '', specs: '', price: '', image: '' });
+                    if (fileInputRef.current) fileInputRef.current.value = ''; // 清空檔案輸入
+                    toggleBrand(newProduct.brand, true);
+                } catch (e) {
+                    alert("新增失敗: " + e.message);
+                }
+            };
+
+            const handleAddBrand = async (e) => {
+                e.preventDefault();
+                if (!newBrandInput.name) return;
+                if (brands.some(b => b.name === newBrandInput.name)) {
+                    alert('此品牌名稱已存在！');
+                    return;
+                }
+                try {
+                    await addDoc(collection(db, "brands"), {
+                        ...newBrandInput,
+                        timestamp: Date.now()
+                    });
+                    setNewBrandInput({ name: '', color: 'blue' });
+                } catch (e) {
+                    alert("新增品牌失敗");
+                }
+            };
+
+            const handleDeleteBrand = async (docId, brandName) => {
+                const productCount = products.filter(p => p.brand === brandName).length;
+                if (productCount > 0) {
+                    if (!confirm(`警告：品牌「${brandName}」底下還有 ${productCount} 個商品。\n確定要刪除嗎？`)) return;
+                } else {
+                    if (!confirm(`確定要刪除品牌「${brandName}」嗎？`)) return;
+                }
+                await deleteDoc(doc(db, "brands", docId));
+            };
+
+            const handleDeleteProduct = async (docId) => {
+                if (confirm('確定要刪除這個商品嗎？')) {
+                    await deleteDoc(doc(db, "products", docId));
+                }
+            };
+
+            // 更新標題設定
+            const handleUpdateTitle = async (key, value) => {
+                const newConfig = { ...titleConfig, [key]: value };
+                setTitleConfig(newConfig); 
+                await setDoc(doc(db, "settings", "titleConfig"), newConfig);
+            };
+
+            // --- 登入與管理功能 ---
+
+            const handleAdminClick = () => {
+                if (isAdmin) {
+                    setIsAdmin(false); // 登出
+                } else {
+                    setShowLoginModal(true); // 顯示登入視窗
+                    setLoginData({ username: '', password: '' });
+                }
+            };
+
+            const handleLoginSubmit = (e) => {
+                e.preventDefault();
+                if (loginData.username === '106' && loginData.password === '106106') {
+                    setIsAdmin(true);
+                    setShowLoginModal(false);
+                } else {
+                    alert('帳號或密碼錯誤，請重新輸入。');
+                }
+            };
+
+            const handlePrintAll = () => window.print();
+            const handlePrintSingleBrand = (brandName) => setPrintingBrand(brandName);
+            const toggleBrand = (brandName, forceState = null) => {
+                setExpandedBrands(prev => ({
+                    ...prev,
+                    [brandName]: forceState !== null ? forceState : !prev[brandName]
+                }));
+            };
+
+            // --- 樣式與輔助變數 ---
+            const brandColors = brands.reduce((acc, b) => { acc[b.name] = b.color; return acc; }, {});
+            
+            const colorClasses = {
+                blue: 'bg-blue-50 border-blue-200 text-blue-900',
+                green: 'bg-green-50 border-green-200 text-green-900',
+                red: 'bg-red-50 border-red-200 text-red-900',
+                teal: 'bg-teal-50 border-teal-200 text-teal-900',
+                purple: 'bg-purple-50 border-purple-200 text-purple-900',
+                orange: 'bg-orange-50 border-orange-200 text-orange-900',
+                gray: 'bg-gray-50 border-gray-200 text-gray-900',
+            };
+            const headerColors = {
+                blue: 'bg-blue-600', green: 'bg-green-600', red: 'bg-red-600',
+                teal: 'bg-teal-600', purple: 'bg-purple-600', orange: 'bg-orange-600', gray: 'bg-gray-600',
+            };
+            const printBorderColors = {
+                blue: 'print:border-l-blue-600', green: 'print:border-l-green-600', red: 'print:border-l-red-600',
+                teal: 'print:border-l-teal-600', purple: 'print:border-l-purple-600', orange: 'print:border-l-orange-600', gray: 'print:border-l-gray-600',
+            };
+            const sectionTitleColors = {
+                blue: 'text-blue-700 border-blue-200 bg-blue-50 hover:bg-blue-100',
+                green: 'text-green-700 border-green-200 bg-green-50 hover:bg-green-100',
+                red: 'text-red-700 border-red-200 bg-red-50 hover:bg-red-100',
+                teal: 'text-teal-700 border-teal-200 bg-teal-50 hover:bg-teal-100',
+                purple: 'text-purple-700 border-purple-200 bg-purple-50 hover:bg-purple-100',
+                orange: 'text-orange-700 border-orange-200 bg-orange-50 hover:bg-orange-100',
+                gray: 'text-gray-700 border-gray-200 bg-gray-50 hover:bg-gray-100',
+            };
+            const availableColorThemes = [
+                { id: 'blue', name: '藍色系', class: 'bg-blue-600' }, { id: 'green', name: '綠色系', class: 'bg-green-600' },
+                { id: 'red', name: '紅色系', class: 'bg-red-600' }, { id: 'teal', name: '青色系', class: 'bg-teal-600' },
+                { id: 'purple', name: '紫色系', class: 'bg-purple-600' }, { id: 'orange', name: '橘色系', class: 'bg-orange-600' },
+                { id: 'gray', name: '灰色系', class: 'bg-gray-600' },
+            ];
+            
+            // 分組邏輯
+            const brandGroups = brands.map(brand => ({
+                name: brand.name,
+                color: brand.color,
+                products: products.filter(p => p.brand === brand.name)
+            })).filter(group => group.products.length > 0);
+
+
+            // --- Render ---
+            if (loading) {
+                return (
+                    <div className="min-h-screen flex flex-col items-center justify-center bg-gray-100 text-slate-600">
+                        {errorMsg ? (
+                            <div className="text-red-600 font-bold p-4 bg-red-100 rounded-lg max-w-md text-center">
+                                {errorMsg}
+                                <p className="text-sm mt-2 font-normal text-slate-600">請確認您已正確編輯 HTML 檔案，填入 Firebase API Key。</p>
+                            </div>
+                        ) : (
+                            <>
+                                <Loader2 className="animate-spin mb-4" size={48} />
+                                <p>正在連線到雲端資料庫...</p>
+                            </>
+                        )}
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen bg-gray-100 font-sans print:bg-white relative">
+                <nav className="bg-slate-800 text-white p-4 shadow-md print:hidden sticky top-0 z-50">
+                    <div className="max-w-6xl mx-auto flex justify-between items-center">
+                    <div className="flex items-center gap-2">
+                        <Cloud className="w-6 h-6 text-cyan-400" />
+                        <h1 className="text-xl font-bold">會員VIP優惠價</h1>
+                    </div>
+                    <div className="flex gap-3">
+                        <button 
+                        onClick={handleAdminClick}
+                        className={`flex items-center gap-2 px-4 py-2 rounded-lg transition ${isAdmin ? 'bg-yellow-500 text-slate-900 font-bold' : 'bg-slate-700 hover:bg-slate-600'}`}
+                        >
+                        {isAdmin ? <Settings size={18} /> : <Lock size={18} />}
+                        {isAdmin ? '退出管理' : '後台管理'}
+                        </button>
+                        <button 
+                        onClick={handlePrintAll}
+                        className="flex items-center gap-2 px-4 py-2 bg-cyan-600 hover:bg-cyan-500 rounded-lg transition"
+                        >
+                        <Printer size={18} />
+                        列印全部
+                        </button>
+                    </div>
+                    </div>
+                </nav>
+
+                {/* 登入彈出視窗 */}
+                {showLoginModal && (
+                    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[100]">
+                        <div className="bg-white p-6 rounded-xl shadow-2xl w-full max-w-sm m-4 animate-in fade-in zoom-in-95 duration-200">
+                            <div className="flex justify-between items-center mb-4">
+                                <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+                                    <LogIn className="text-cyan-600" /> 管理者登入
+                                </h2>
+                                <button onClick={() => setShowLoginModal(false)} className="text-gray-400 hover:text-gray-600">
+                                    <X size={20} />
+                                </button>
+                            </div>
+                            <form onSubmit={handleLoginSubmit} className="space-y-4">
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">帳號</label>
+                                    <input
+                                        type="text"
+                                        value={loginData.username}
+                                        onChange={(e) => setLoginData({...loginData, username: e.target.value})}
+                                        className="w-full p-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-none"
+                                        placeholder="請輸入帳號"
+                                        autoFocus
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">密碼</label>
+                                    <input
+                                        type="password"
+                                        value={loginData.password}
+                                        onChange={(e) => setLoginData({...loginData, password: e.target.value})}
+                                        className="w-full p-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-none"
+                                        placeholder="請輸入密碼"
+                                    />
+                                </div>
+                                <div className="flex gap-2 mt-6">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowLoginModal(false)}
+                                        className="flex-1 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition"
+                                    >
+                                        取消
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        className="flex-1 py-2 bg-cyan-600 text-white rounded-lg hover:bg-cyan-700 transition font-bold"
+                                    >
+                                        登入
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                )}
+
+                <div className="max-w-6xl mx-auto p-4 md:p-8">
+                    
+                    {isAdmin && (
+                    <div className="bg-white p-6 rounded-xl shadow-lg mb-8 border-l-4 border-yellow-500 print:hidden animate-in fade-in slide-in-from-top-4">
+                        
+                        <div className="mb-8 border-b border-gray-100 pb-6">
+                        <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
+                            <Edit3 className="text-yellow-500" /> 商店標題設定 (同步)
+                        </h2>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-yellow-50/50 p-4 rounded-lg">
+                            <div>
+                            <label className="text-xs font-bold text-gray-500 mb-1 block">前綴</label>
+                            <input type="text" value={titleConfig.prefix} onChange={(e) => handleUpdateTitle('prefix', e.target.value)}
+                                className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-yellow-400 outline-none" />
+                            </div>
+                            <div>
+                            <label className="text-xs font-bold text-gray-500 mb-1 block">主標題</label>
+                            <input type="text" value={titleConfig.main} onChange={(e) => handleUpdateTitle('main', e.target.value)}
+                                className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-yellow-400 outline-none" />
+                            </div>
+                            <div>
+                            <label className="text-xs font-bold text-gray-500 mb-1 block">副標題</label>
+                            <input type="text" value={titleConfig.subtitle} onChange={(e) => handleUpdateTitle('subtitle', e.target.value)}
+                                className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-yellow-400 outline-none" />
+                            </div>
+                        </div>
+                        </div>
+
+                        <div className="mb-8 border-b border-gray-100 pb-6">
+                        <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
+                            <Tag className="text-yellow-500" /> 品牌分類管理
+                        </h2>
+                        <div className="flex flex-wrap gap-2 mb-4">
+                            {brands.map(brand => (
+                            <span key={brand.docId} className={`px-3 py-1 rounded-full border text-sm flex items-center gap-2 ${colorClasses[brand.color] || 'bg-gray-100'}`}>
+                                {brand.name}
+                                <button onClick={() => handleDeleteBrand(brand.docId, brand.name)} className="hover:text-red-600 transition"><X size={14} /></button>
+                            </span>
+                            ))}
+                        </div>
+                        <form onSubmit={handleAddBrand} className="flex gap-2 items-end bg-gray-50 p-3 rounded-lg">
+                            <div className="flex-1">
+                            <label className="text-xs font-bold text-gray-500 mb-1 block">新品牌名稱</label>
+                            <input type="text" placeholder="例如: 海昌 (Hydron)" value={newBrandInput.name} onChange={(e) => setNewBrandInput({...newBrandInput, name: e.target.value})}
+                                className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-yellow-400 outline-none" required />
+                            </div>
+                            <div>
+                            <label className="text-xs font-bold text-gray-500 mb-1 block">代表色系</label>
+                            <div className="flex gap-1 p-1 bg-white border rounded-md">
+                                {availableColorThemes.map(theme => (
+                                <button key={theme.id} type="button" title={theme.name} onClick={() => setNewBrandInput({...newBrandInput, color: theme.id})}
+                                    className={`w-6 h-6 rounded-full ${theme.class} ${newBrandInput.color === theme.id ? 'ring-2 ring-offset-1 ring-yellow-400' : 'opacity-60 hover:opacity-100'}`} />
+                                ))}
+                            </div>
+                            </div>
+                            <button type="submit" className="bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-md h-[42px]">新增</button>
+                        </form>
+                        </div>
+
+                        <div>
+                        <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><Plus className="text-yellow-500" /> 新增商品</h2>
+                        <form onSubmit={handleAddProduct} className="grid grid-cols-1 md:grid-cols-5 gap-4">
+                            <div className="md:col-span-1">
+                            <label className="text-xs font-bold text-gray-500 mb-1 block">選擇品牌</label>
+                            <select value={newProduct.brand} onChange={(e) => setNewProduct({...newProduct, brand: e.target.value})}
+                                className="w-full p-2 border border-gray-300 rounded-md bg-white focus:ring-2 focus:ring-yellow-400 outline-none h-[42px]">
+                                {brands.map(b => <option key={b.docId} value={b.name}>{b.name}</option>)}
+                            </select>
+                            </div>
+                            <div className="md:col-span-1">
+                            <label className="text-xs font-bold text-gray-500 mb-1 block">商品名稱</label>
+                            <input type="text" placeholder="如: 超涵水日拋" value={newProduct.name} onChange={(e) => setNewProduct({...newProduct, name: e.target.value})}
+                                className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-yellow-400 outline-none h-[42px]" required />
+                            </div>
+                            <div className="md:col-span-1">
+                            <label className="text-xs font-bold text-gray-500 mb-1 block">規格/備註</label>
+                            <input type="text" placeholder="如: 30片裝" value={newProduct.specs} onChange={(e) => setNewProduct({...newProduct, specs: e.target.value})}
+                                className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-yellow-400 outline-none h-[42px]" />
+                            </div>
+                            <div className="md:col-span-1">
+                                <label className="text-xs font-bold text-gray-500 mb-1 block">價格</label>
+                                <input type="number" placeholder="價格" value={newProduct.price} onChange={(e) => setNewProduct({...newProduct, price: e.target.value})}
+                                className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-yellow-400 outline-none h-[42px]" required />
+                            </div>
+                            <div className="md:col-span-1">
+                                <label className="text-xs font-bold text-gray-500 mb-1 block">圖片 (選填)</label>
+                                <div className="flex gap-2">
+                                    <input 
+                                        type="file" 
+                                        accept="image/*"
+                                        ref={fileInputRef}
+                                        onChange={handleImageChange}
+                                        className="hidden"
+                                    />
+                                    <button 
+                                        type="button" 
+                                        onClick={() => fileInputRef.current.click()}
+                                        className={`flex-1 flex items-center justify-center gap-1 rounded-md border text-sm transition h-[42px] ${newProduct.image ? 'bg-green-100 border-green-300 text-green-700' : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50'}`}
+                                    >
+                                        {newProduct.image ? <><ImageIcon size={16}/>已選擇</> : <><Upload size={16}/>上傳</>}
+                                    </button>
+                                    
+                                    {newProduct.image && (
+                                        <button 
+                                            type="button" 
+                                            onClick={handleRemoveImage}
+                                            className="w-[42px] h-[42px] flex items-center justify-center bg-red-100 text-red-600 rounded-md border border-red-200 hover:bg-red-200"
+                                            title="移除圖片"
+                                        >
+                                            <X size={16} />
+                                        </button>
+                                    )}
+
+                                    <button type="submit" className="bg-yellow-500 hover:bg-yellow-400 text-slate-900 font-bold px-3 rounded-md shadow-sm active:scale-95 transition whitespace-nowrap h-[42px]">
+                                        <Save size={18} />
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                        </div>
+                    </div>
+                    )}
+
+                    <div className="text-center mb-10 print:mb-6 transition-all duration-300">
+                    <h1 className="text-4xl font-extrabold text-slate-800 tracking-tight mb-2 print:text-3xl">
+                        <span className="text-cyan-600 mr-2">{titleConfig.prefix}</span>
+                        {titleConfig.main}
+                    </h1>
+                    <p className="text-gray-500 text-lg print:text-sm">{titleConfig.subtitle}</p>
+                    <div className="hidden print:block mt-2 text-sm text-gray-400 border-t pt-2 w-1/2 mx-auto">列印日期: {new Date().toLocaleDateString()}</div>
+                    </div>
+
+                    <div className="space-y-4 print:space-y-4">
+                    {brandGroups.map((group) => {
+                        if (printingBrand && printingBrand !== group.name) return null;
+                        const isExpanded = expandedBrands[group.name];
+                        const showContent = isExpanded || (printingBrand === group.name);
+                        
+                        return (
+                        <div key={group.name} className="print:break-inside-avoid print:mb-8">
+                            <div className={`w-full flex items-center justify-between px-6 py-4 rounded-xl border-2 transition-all duration-200 
+                                print:border-b-2 print:border-t-0 print:border-x-0 print:rounded-none print:px-0 print:py-1 print:mb-2
+                                ${sectionTitleColors[group.color] || sectionTitleColors['gray']}
+                                ${showContent ? 'shadow-md' : 'shadow-sm opacity-90'}
+                            `}>
+                                <div className="flex-1 flex items-center gap-4 cursor-pointer" onClick={() => toggleBrand(group.name)}>
+                                    <h2 className="text-2xl font-bold uppercase tracking-wide print:text-lg text-left print:text-black">{group.name}</h2>
+                                    <span className="text-sm font-normal opacity-70 bg-white/50 px-2 py-0.5 rounded-full border border-current">{group.products.length}</span>
+                                </div>
+                                <div className="flex items-center gap-3 print:hidden">
+                                    <button onClick={() => handlePrintSingleBrand(group.name)} className="p-2 hover:bg-white/50 rounded-full transition text-slate-600" title={`只列印 ${group.name}`}><Printer size={20} /></button>
+                                    <div className="cursor-pointer" onClick={() => toggleBrand(group.name)}>{showContent ? <ChevronUp size={24} /> : <ChevronDown size={24} />}</div>
+                                </div>
+                            </div>
+
+                            <div className={`mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 transition-all duration-300 ease-in-out print:grid-cols-3 print:gap-2 print:block print:mt-0 ${showContent ? 'opacity-100 block' : 'hidden'} print:opacity-100 print:block`}>
+                            {group.products.map((product) => (
+                                <div key={product.docId} className={`relative overflow-hidden rounded-xl border-2 shadow-sm transition-all duration-300 hover:shadow-md print:inline-block print:w-[32%] print:mx-[0.5%] print:mb-2 print:align-top print:border print:border-gray-300 print:shadow-none print:rounded-md print:border-l-4 ${printBorderColors[product.color] || 'print:border-l-gray-400'} ${colorClasses[product.color] || colorClasses['gray']} print:bg-white`}>
+                                <div className={`${headerColors[product.color] || headerColors['gray']} text-white px-4 py-2 flex justify-between items-center print:hidden`}>
+                                    <span className="text-xs font-bold uppercase tracking-wider opacity-90 truncate max-w-[150px]">{product.brand.split(' ')[0]}</span>
+                                    {isAdmin && <button onClick={(e) => { e.stopPropagation(); handleDeleteProduct(product.docId); }} className="text-white/70 hover:text-white print:hidden"><Trash2 size={16} /></button>}
+                                </div>
+                                <div className="p-5 print:p-2">
+                                    {/* 顯示商品圖片 */}
+                                    {product.image && (
+                                        <div className="w-full h-32 mb-3 bg-gray-50 rounded-lg overflow-hidden flex items-center justify-center print:h-20 print:mb-1">
+                                            <img src={product.image} alt={product.name} className="max-w-full max-h-full object-contain" />
+                                        </div>
+                                    )}
+                                    <div className="flex justify-between items-start mb-2 print:mb-1"><h3 className="text-xl font-bold text-gray-800 leading-tight print:text-sm print:font-bold">{product.name}</h3></div>
+                                    <p className="text-sm text-gray-500 mb-4 h-5 print:mb-1 print:h-auto print:text-[10px]">{product.specs}</p>
+                                    <div className="flex items-end justify-between border-t border-gray-200/50 pt-3 print:pt-1 print:border-gray-100">
+                                    <div className="text-xs text-gray-400 print:hidden">原價</div>
+                                    <div className="text-3xl font-bold text-slate-800 print:text-base print:w-full print:text-right"><span className="text-sm align-top mr-1">$</span>{product.price}</div>
+                                    </div>
+                                </div>
+                                </div>
+                            ))}
+                            </div>
+                        </div>
+                        );
+                    })}
+                    {brandGroups.length === 0 && <div className="text-center py-12 text-gray-400">目前沒有相關商品，請從後台新增品牌與商品。</div>}
+                    </div>
+                    <div className="hidden print:block fixed bottom-0 left-0 w-full text-center text-xs text-gray-400 p-4 bg-white">{titleConfig.subtitle}</div>
+                </div>
+                </div>
+            );
+        };
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<PriceListApp />);
+    </script>
+</body>
+</html>
